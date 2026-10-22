@@ -191,6 +191,18 @@ export async function POST(req: NextRequest) {
           "chat.turns": messages.length,
         },
       },
+      // Which tools the agent reached for, in call order (repeats kept). This is
+      // the trail that shows whether it grounded an answer — e.g. asked both
+      // aggregates for a "my climbing" question, or answered from nothing.
+      onFinish: ({ steps, finishReason }) => {
+        Sentry.logger.info("Climbing history chat turn finished", {
+          "gen_ai.conversation.id": conversation,
+          "gen_ai.response.finish_reason": finishReason,
+          "gen_ai.steps": steps.length,
+          "gen_ai.tools_called": steps.flatMap((s) => s.toolCalls.map((c) => c.toolName)),
+          "user.handle": userId,
+        });
+      },
       onError: ({ error }) => {
         Sentry.captureException(error, {
           tags: { feature: "climbing_history_chat" },

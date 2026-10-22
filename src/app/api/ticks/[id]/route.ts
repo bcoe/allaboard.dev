@@ -101,6 +101,7 @@ export async function PATCH(
     Sentry.logger.info("Tick updated", {
       action: "update", resource: "tick", tick_id: id,
       fields: Object.keys(patch).filter((k) => k !== "updated_at").join(","),
+      fields_changed: Object.keys(patch).filter((k) => k !== "updated_at"),
     });
 
     const updated = await db("ticks").where({ id }).first();

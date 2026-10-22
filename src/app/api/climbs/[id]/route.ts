@@ -134,6 +134,7 @@ export async function PATCH(
     Sentry.logger.info("Climb updated", {
       action: "update", resource: "climb", climb_id: id,
       fields: Object.keys(patch).join(","),
+      fields_changed: Object.keys(patch),
     });
 
     const updated = await db("climbs")

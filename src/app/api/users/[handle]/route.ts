@@ -121,6 +121,7 @@ export async function PATCH(
     Sentry.logger.info("Profile updated", {
       action: "update", resource: "user", user_id: handle,
       fields: Object.keys(patch).join(","),
+      fields_changed: Object.keys(patch),
     });
 
     const row = await db("users").where({ handle }).first();

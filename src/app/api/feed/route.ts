@@ -6,6 +6,7 @@
  */
 
 import { NextRequest, NextResponse } from "next/server";
+import * as Sentry from "@sentry/nextjs";
 import db from "@/lib/server/db";
 
 /**
@@ -133,6 +134,19 @@ export async function GET(req: NextRequest) {
         })),
       },
     }));
+
+    // Runtime decision: which feed was served, and who and what is on it. The
+    // climbers and boards on the page answer "why isn't X in my Following feed"
+    // without replaying the query — handles only, per the no-PII rule.
+    Sentry.logger.info("Feed served", {
+      "feed.tab": followingOf ? "following" : "all",
+      "feed.following_of": followingOf,
+      "feed.offset": offset,
+      "feed.count": activities.length,
+      "feed.has_more": hasMore,
+      "feed.climbers": [...new Set(rows.map((r) => r.handle as string))],
+      "feed.boards": [...new Set(rows.map((r) => r.board_name as string | null).filter((b) => b != null))],
+    });
 
     return NextResponse.json({ activities, hasMore });
   } catch (err) {
