@@ -11,6 +11,7 @@ import { v4 as uuidv4 } from "uuid";
 import db from "@/lib/server/db";
 import { resolveUserId } from "@/lib/server/resolveUserId";
 import { ALL_GRADES } from "@/lib/utils";
+import { runJourney, type Journey } from "@/lib/server/journey";
 
 function toClimb(row: Record<string, unknown>, videos: Record<string, unknown>[]) {
   return {
@@ -187,6 +188,11 @@ export async function GET(req: NextRequest) {
  * @returns `500` on database error.
  */
 export async function POST(req: NextRequest) {
+  return runJourney({ journey: "submit_climb" }, (journey) => createClimb(journey, req));
+}
+
+/** Body of `POST`, run inside the `submit_climb` journey span (see `@/lib/server/journey`). */
+async function createClimb(journey: Journey, req: NextRequest) {
   const userId = await resolveUserId(req);
   if (!userId) {
     return NextResponse.json({ error: "Unauthenticated" }, { status: 401 });
@@ -204,11 +210,16 @@ export async function POST(req: NextRequest) {
       };
 
     if (!name?.trim() || !grade || !boardId) {
+      journey.reason("missing_fields");
       return NextResponse.json({ error: "name, grade and boardId are required" }, { status: 400 });
     }
 
     const board = await db("boards").where({ id: boardId }).first();
-    if (!board) return NextResponse.json({ error: "Invalid board" }, { status: 400 });
+    if (!board) {
+      journey.reason("invalid_board");
+      return NextResponse.json({ error: "Invalid board" }, { status: 400 });
+    }
+    journey.set({ grade, board: board.name, board_type: board.type ?? null });
 
     const isSprayWall = board.type === "spray_wall";
     const resolvedAngle = isSprayWall ? null : (angle ?? 40);
@@ -218,6 +229,7 @@ export async function POST(req: NextRequest) {
     if (resolvedAngle !== null) dupQuery.where({ angle: resolvedAngle });
     const duplicate = await dupQuery.first();
     if (duplicate) {
+      journey.reason("duplicate_climb");
       return NextResponse.json(
         { error: "A climb with this name, grade, angle and board already exists" },
         { status: 409 },
@@ -226,7 +238,8 @@ export async function POST(req: NextRequest) {
 
     const id = uuidv4();
     const setterName = setter?.trim() || null;
-    await db("climbs").insert({
+    journey.set({ climb_id: id, has_setter: Boolean(setterName) });
+    await journey.step("save", () => db("climbs").insert({
       id,
       name:        name.trim(),
       grade,
@@ -236,7 +249,7 @@ export async function POST(req: NextRequest) {
       author:      userId,
       setter:      setterName,
       sends:       0,
-    });
+    }));
 
     // Audit event: who created what, and when (Sentry stamps the timestamp).
     // Makes it possible to answer "where did this climb come from?" later.
@@ -262,6 +275,8 @@ export async function POST(req: NextRequest) {
     return NextResponse.json(toClimb(row, []), { status: 201 });
   } catch (err) {
     console.error(err);
+    journey.reason("db_error");
+    Sentry.captureException(err, { tags: { journey: "submit_climb" } });
     return NextResponse.json({ error: "Failed to create climb" }, { status: 500 });
   }
 }

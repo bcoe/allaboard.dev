@@ -10,6 +10,7 @@ import * as Sentry from "@sentry/nextjs";
 import { v4 as uuidv4 } from "uuid";
 import db from "@/lib/server/db";
 import { resolveUserId } from "@/lib/server/resolveUserId";
+import { runJourney, type Journey } from "@/lib/server/journey";
 import { fontToVGrade } from "@/lib/fontToVGrade";
 
 interface AuroraAscent {
@@ -67,6 +68,18 @@ interface AuroraData {
  */
 export async function POST(
   req: NextRequest,
+  ctx: { params: Promise<{ handle: string }> },
+) {
+  return runJourney(
+    { journey: "logbook_import", attributes: { source: "aurora" } },
+    (journey) => importAurora(journey, req, ctx),
+  );
+}
+
+/** Body of `POST`, run inside the `logbook_import` journey span (see `@/lib/server/journey`). */
+async function importAurora(
+  journey: Journey,
+  req: NextRequest,
   { params }: { params: Promise<{ handle: string }> },
 ) {
   const userId = await resolveUserId(req);
@@ -81,10 +94,12 @@ export async function POST(
   try {
     body = await req.json() as AuroraData;
   } catch {
+    journey.reason("invalid_json");
     return NextResponse.json({ error: "Invalid JSON body" }, { status: 400 });
   }
 
   if (!body || !Array.isArray(body.ascents)) {
+    journey.reason("missing_ascents");
     return NextResponse.json({ error: "Body must contain an 'ascents' array" }, { status: 400 });
   }
 
@@ -93,6 +108,7 @@ export async function POST(
     .where({ name: "Kilter Board (Original)" })
     .first();
   if (!kilterBoard) {
+    journey.reason("board_missing");
     return NextResponse.json({ error: "Kilter Board (Original) not found" }, { status: 404 });
   }
 
@@ -109,6 +125,7 @@ export async function POST(
   // Log how many ascents we parsed out of the upload before we start importing.
   // If imports fail with ascents_found=0, the problem is parsing the export file
   // — not the climb/tick insertion that follows.
+  journey.set({ received: body.ascents.length });
   Sentry.logger.info("Aurora import parsed", {
     ascents_found: body.ascents.length,
   });
@@ -199,6 +216,9 @@ export async function POST(
     skipped_invalid_angle: skipDetails.invalidAngle,
     skipped_already_imported: skipDetails.alreadyImported,
   });
+
+  // Values for "how much of an upload actually landed": imported vs received.
+  journey.set({ imported, skipped, climbs_created: climbsCreated });
 
   return NextResponse.json({ imported, climbsCreated, skipped, skipDetails }, { status: 200 });
 }

@@ -614,6 +614,26 @@ Not all data is worth keeping. Use `beforeSend` / `beforeSendLog` to drop `debug
 
 ---
 
+## User Journeys (Sentry spans)
+
+The flows the product depends on each get one `op: "journey"` span per run, with a string-enum outcome and a coded failure reason, via `runJourney()` in `src/lib/server/journey.ts`. The outcome comes from the response status (2xx/3xx `completed`, 4xx `rejected`, 5xx or a throw `failed`) unless the handler sets it with `journey.end()`, so **every path out of a handler records one**. A handler names *why* with `journey.reason("code")` before returning.
+
+| Journey | Span(s) | Handler | Outcomes / notable attributes |
+|---|---|---|---|
+| Sign-in | `signin.start` → `signin.callback` | `auth/google`, `auth/callback` | `completed`, `needs_onboarding`, `failed` (`state_missing`, `state_mismatch`, `code_exchange_failed`, `profile_fetch_failed`); `signin.flow_id` links the two requests via the `signin_flow` cookie |
+| Sign-up | `signin.callback` (new climber) → `signup.onboarding` | `auth/callback`, `onboarding` | `signup.account_id` correlates them; reasons `name_taken`, `name_too_short`, `missing_fields`, `invalid_board`, … |
+| Log a climb | `tick` (+ `tick.save`) | `climbs/[id]/ticks` POST | `tick.id`, `tick.result` (`sent`/`attempted`), `tick.grade`; `tick.save` includes the trigger cost |
+| Submit a climb | `submit_climb` (+ `submit_climb.save`) | `climbs` POST | reasons `missing_fields`, `invalid_board`, `duplicate_climb` |
+| Logbook import | `logbook_import` | `import/aurora`, `import/moonboard`, `import/mountain-project` | `logbook_import.source`; `received` / `imported` / `skipped` as numbers |
+
+Query in Trace Explorer: `span.op:journey span.description:tick`, grouped by `tick.outcome`, `tick.failure_reason`.
+
+**Naming rules:** attributes are prefixed by the journey name, and no key or value may contain Sentry's scrub strings (`auth`, `token`, `password`, `secret`, …), or it arrives as `[Filtered]`. Hence `not_signed_in` rather than `unauthenticated`, and `code_exchange_failed` rather than `token_exchange`. Never derive a correlation key from a secret: the sign-in flow ID is a fresh UUID, not the OAuth `state`.
+
+Session header images are not wrapped: the `queue.process` span already carries `job.outcome`, and `job.stage` names where a failure happened.
+
+---
+
 ## Background Jobs (Vercel Queues)
 
 Work too slow for a request lives in a queue. Right now that is exactly one job — session header images (~35s) — but the seam is general.
