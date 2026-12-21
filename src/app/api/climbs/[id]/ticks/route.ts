@@ -10,6 +10,7 @@ import * as Sentry from "@sentry/nextjs";
 import { v4 as uuidv4 } from "uuid";
 import db from "@/lib/server/db";
 import { resolveUserId } from "@/lib/server/resolveUserId";
+import { runJourney, type Journey } from "@/lib/server/journey";
 
 /**
  * List all ticks for a climb, newest first.
@@ -95,6 +96,15 @@ export async function GET(
  */
 export async function POST(
   req: NextRequest,
+  ctx: { params: Promise<{ id: string }> },
+) {
+  return runJourney({ journey: "tick" }, (journey) => createTick(journey, req, ctx));
+}
+
+/** Body of `POST`, run inside the `tick` journey span (see `@/lib/server/journey`). */
+async function createTick(
+  journey: Journey,
+  req: NextRequest,
   { params }: { params: Promise<{ id: string }> },
 ) {
   const userId = await resolveUserId(req);
@@ -103,7 +113,11 @@ export async function POST(
   try {
     const { id } = await params;
     const climb = await db("climbs").where({ id }).first();
-    if (!climb) return NextResponse.json({ error: "Not found" }, { status: 404 });
+    if (!climb) {
+      journey.reason("climb_not_found");
+      return NextResponse.json({ error: "Not found" }, { status: 404 });
+    }
+    journey.set({ grade: climb.grade, angle: climb.angle });
 
     const { date, sent, attempts, durationMinutes, suggestedGrade, rating, comment, instagramUrl } =
       await req.json() as {
@@ -118,6 +132,7 @@ export async function POST(
       };
 
     if (!rating || rating < 1 || rating > 4) {
+      journey.reason("invalid_rating");
       return NextResponse.json({ error: "rating must be 1–4" }, { status: 400 });
     }
 
@@ -135,7 +150,14 @@ export async function POST(
     }
 
     const tickId = uuidv4();
-    await db("ticks").insert({
+    journey.set({
+      id:        tickId,
+      result:    (sent ?? true) ? "sent" : "attempted",
+      has_video: Boolean(resolvedUrl),
+    });
+    // The insert fires ticks_climb_stats_sync and tick_sessions_sync, so this
+    // step's duration includes the trigger work a tick costs.
+    await journey.step("save", () => db("ticks").insert({
       id:              tickId,
       climb_id:        id,
       user_id:         userId,
@@ -149,7 +171,7 @@ export async function POST(
       sent:            sent ?? true,
       created_at:      now,
       updated_at:      now,
-    });
+    }));
 
     // Audit event: who created what, and when.
     Sentry.logger.info("Tick created", {
@@ -160,6 +182,8 @@ export async function POST(
     return NextResponse.json(toTick(tick), { status: 201 });
   } catch (err) {
     console.error(err);
+    journey.reason("db_error");
+    Sentry.captureException(err, { tags: { journey: "tick" } });
     return NextResponse.json({ error: "Failed to save tick" }, { status: 500 });
   }
 }

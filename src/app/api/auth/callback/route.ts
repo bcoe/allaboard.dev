@@ -1,16 +1,34 @@
 import { NextRequest, NextResponse } from "next/server";
+import * as Sentry from "@sentry/nextjs";
 import { getIronSession } from "iron-session";
 import { cookies } from "next/headers";
 import db from "@/lib/server/db";
-import { sessionOptions, type SessionData } from "@/lib/server/session";
+import { sessionOptions, SIGNIN_FLOW_COOKIE, type SessionData } from "@/lib/server/session";
+import { runJourney, type Journey } from "@/lib/server/journey";
 
+/**
+ * Terminal step of the `signin` journey. Every failure here is a redirect (a
+ * 3xx), so the outcome is set explicitly on each path rather than derived from
+ * the status code. Outcomes: `completed` (returning climber), `needs_onboarding`
+ * (new climber, handed to the `signup` journey), `failed`.
+ */
 export async function GET(req: NextRequest) {
+  return runJourney(
+    { journey: "signin", step: "callback",
+      attributes: { flow_id: req.cookies.get(SIGNIN_FLOW_COOKIE)?.value } },
+    (journey) => handleCallback(journey, req),
+  );
+}
+
+async function handleCallback(journey: Journey, req: NextRequest) {
   const { origin, searchParams } = new URL(req.url);
   const code        = searchParams.get("code");
   const state       = searchParams.get("state");
   const storedState = req.cookies.get("oauth_state")?.value;
 
   if (!code || !state || state !== storedState) {
+    // Usually an expired 10-minute cookie or a replayed callback URL.
+    journey.end("failed", storedState ? "state_mismatch" : "state_missing");
     return NextResponse.redirect(`${origin}/?auth_error=invalid_state`);
   }
 
@@ -29,6 +47,9 @@ export async function GET(req: NextRequest) {
 
   if (!tokenRes.ok) {
     console.error("Token exchange failed:", await tokenRes.text());
+    // Not "token_exchange": values containing "token" are scrubbed by Sentry.
+    journey.set({ "google.status_code": tokenRes.status });
+    journey.end("failed", "code_exchange_failed");
     return NextResponse.redirect(`${origin}/?auth_error=token_exchange`);
   }
 
@@ -44,6 +65,8 @@ export async function GET(req: NextRequest) {
   });
 
   if (!profileRes.ok) {
+    journey.set({ "google.status_code": profileRes.status });
+    journey.end("failed", "profile_fetch_failed");
     return NextResponse.redirect(`${origin}/?auth_error=profile_fetch`);
   }
 
@@ -100,7 +123,17 @@ export async function GET(req: NextRequest) {
 
   // Clear the CSRF state cookie and redirect
   const destination = oauthAccount.user_id ? "/" : "/onboarding";
+  journey.set({ climber: oauthAccount.user_id ? "returning" : "new" });
+  if (oauthAccount.user_id) {
+    journey.end("completed");
+  } else {
+    // Hand-off to the `signup` journey: `signup.account_id` is its correlation
+    // key, set again on the onboarding span that ends it.
+    journey.end("needs_onboarding");
+    Sentry.getActiveSpan()?.setAttribute("signup.account_id", oauthAccount.id);
+  }
   const response = NextResponse.redirect(`${origin}${destination}`);
   response.cookies.delete("oauth_state");
+  response.cookies.delete(SIGNIN_FLOW_COOKIE);
   return response;
 }

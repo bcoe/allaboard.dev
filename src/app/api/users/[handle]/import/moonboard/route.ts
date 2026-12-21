@@ -10,6 +10,7 @@ import * as Sentry from "@sentry/nextjs";
 import { v4 as uuidv4 } from "uuid";
 import db from "@/lib/server/db";
 import { resolveUserId } from "@/lib/server/resolveUserId";
+import { runJourney, type Journey } from "@/lib/server/journey";
 import { fontToVGrade } from "@/lib/fontToVGrade";
 
 interface MoonboardSetter {
@@ -170,6 +171,18 @@ function parseMoonboardDate(raw: unknown): Date | null {
  */
 export async function POST(
   req: NextRequest,
+  ctx: { params: Promise<{ handle: string }> },
+) {
+  return runJourney(
+    { journey: "logbook_import", attributes: { source: "moonboard" } },
+    (journey) => importMoonboard(journey, req, ctx),
+  );
+}
+
+/** Body of `POST`, run inside the `logbook_import` journey span (see `@/lib/server/journey`). */
+async function importMoonboard(
+  journey: Journey,
+  req: NextRequest,
   { params }: { params: Promise<{ handle: string }> },
 ) {
   const userId = await resolveUserId(req);
@@ -184,10 +197,12 @@ export async function POST(
   try {
     body = await req.json() as MoonboardExport;
   } catch {
+    journey.reason("invalid_json");
     return NextResponse.json({ error: "Invalid JSON body" }, { status: 400 });
   }
 
   if (!body || !Array.isArray(body.entries)) {
+    journey.reason("missing_entries");
     return NextResponse.json({ error: "Body must contain an 'entries' array" }, { status: 400 });
   }
 
@@ -347,6 +362,12 @@ export async function POST(
     skipped_unknown_grade: skipDetails.unknownGrade,
     skipped_missing_name: skipDetails.missingName,
     skipped_already_imported: skipDetails.alreadyImported,
+  });
+
+  // Values for "how much of an upload actually landed": imported vs received.
+  journey.set({
+    received: recordsFound, imported, skipped,
+    climbs_created: climbsCreated, boards_created: boardsCreated,
   });
 
   return NextResponse.json({ imported, climbsCreated, boardsCreated, skipped, skipDetails }, { status: 200 });
