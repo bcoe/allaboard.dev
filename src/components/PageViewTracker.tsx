@@ -2,7 +2,7 @@
 
 import { useEffect } from "react";
 import { usePathname } from "next/navigation";
-import * as Sentry from "@sentry/nextjs";
+import { meter } from "@/lib/otelMetrics";
 
 /**
  * Replace dynamic path segments so that metrics group by route shape, not by
@@ -28,12 +28,9 @@ export default function PageViewTracker() {
 
   useEffect(() => {
     const route = normalizePath(pathname);
-    Sentry.metrics.count("page.view", 1, { attributes: { route } });
-    Sentry.metrics.gauge(
-      "queue.backlog",
-      Math.floor(Math.random() * 9) + 2,
-      { attributes: { route } },
-    );
+    const m = meter();
+    m.createCounter("page.view").add(1, { route });
+    m.createGauge("queue.backlog").record(Math.floor(Math.random() * 9) + 2, { route });
   }, [pathname]);
 
   return null;

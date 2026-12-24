@@ -3,6 +3,7 @@
 import { useEffect, useState, useCallback, useRef } from "react";
 import { useParams } from "next/navigation";
 import * as Sentry from "@sentry/nextjs";
+import { meter } from "@/lib/otelMetrics";
 import { Board, Grade, User, UserTick } from "@/lib/types";
 import {
   getUserById,
@@ -1407,11 +1408,9 @@ function BoardDifficultySection() {
     } catch {
       setError("Calculation failed. Check the server console for details.");
     } finally {
-      Sentry.metrics.distribution(
-        "board_difficulty.recalculate_duration_ms",
-        performance.now() - start,
-        { unit: "millisecond" },
-      );
+      meter()
+        .createHistogram("board_difficulty.recalculate_duration_ms", { unit: "ms" })
+        .record(performance.now() - start);
       setRunning(false);
     }
   }
