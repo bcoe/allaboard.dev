@@ -614,6 +614,18 @@ Not all data is worth keeping. Use `beforeSend` / `beforeSendLog` to drop `debug
 
 ---
 
+## Application Metrics (OpenTelemetry → Sentry OTLP)
+
+Metrics use the off-the-shelf OpenTelemetry metrics SDK, **not** `Sentry.metrics.*`. `src/lib/otelMetrics.ts` builds a `MeterProvider` with the OTLP/proto exporter pointed at Sentry's `/integration/otlp/v1/metrics` endpoint; `instrumentation-client.ts` initialises it, and call sites use `meter().createCounter/createGauge/createHistogram`.
+
+- **Delta temporality is mandatory**: Sentry rejects cumulative counters and histograms. A browser has no `OTEL_EXPORTER_OTLP_METRICS_TEMPORALITY_PREFERENCE` env var, so the exporter sets `temporalityPreference: DELTA` in code.
+- **Endpoint and `x-sentry-auth` key are derived from `NEXT_PUBLIC_SENTRY_DSN`**, so nothing is duplicated. No DSN means instruments are no-ops.
+- Exports every 10s, plus a `forceFlush` when the tab is hidden.
+- Every metric is recorded client-side today. The endpoint allows CORS with `x-sentry-auth`.
+- The org must be allow-listed for the OTLP metrics alpha. Until it is, Relay answers 200 but drops the data with outcome `invalid` / `feature_disabled`.
+
+---
+
 ## User Journeys (Sentry spans)
 
 The flows the product depends on each get one `op: "journey"` span per run, with a string-enum outcome and a coded failure reason, via `runJourney()` in `src/lib/server/journey.ts`. The outcome comes from the response status (2xx/3xx `completed`, 4xx `rejected`, 5xx or a throw `failed`) unless the handler sets it with `journey.end()`, so **every path out of a handler records one**. A handler names *why* with `journey.reason("code")` before returning.
