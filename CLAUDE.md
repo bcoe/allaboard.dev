@@ -624,6 +624,16 @@ Metrics use the off-the-shelf OpenTelemetry metrics SDK, **not** `Sentry.metrics
 - Every metric is recorded client-side today. The endpoint allows CORS with `x-sentry-auth`.
 - The org must be allow-listed for the OTLP metrics alpha. Until it is, Relay answers 200 but drops the data with outcome `invalid` / `feature_disabled`.
 
+### Exemplars (trace links)
+
+Every data point from a synchronous instrument carries OTLP **exemplars** with the trace that was active in **Sentry** when it was recorded, so a metric point links to its trace. `src/lib/otelExemplars.ts` does this by hand, because neither half exists off the shelf:
+
+- **The OTel JS SDK can't produce exemplars.** `sdk-metrics` 2.x ships the filter/reservoir classes but never wires them into aggregation, and neither OTLP serializer writes the field. So `meter()` returns wrapped instruments that also offer each measurement to a per-series reservoir (3 per interval by reservoir sampling; a gauge keeps only its last), and the exporter serializes with the stock OTLP/JSON serializer and then splices each series' exemplars into its data point.
+- **OTel's context is empty in the browser.** The Sentry browser SDK doesn't run an OTel tracer, so the trace comes from `Sentry.getActiveSpan()` (trace + span ID) or, once the idle pageload/navigation span has ended, the current scope's propagation context (trace ID only — the same trace errors and logs attach to). An unsampled span's ID is omitted, since Sentry never received that span.
+- **The wire format is OTLP/JSON, not protobuf.** The protobuf serializer writes directly to a byte buffer with no hook. In JSON, `traceId`/`spanId` are hex and `timeUnixNano` is a decimal string.
+- **Exemplar timestamps use `Date.now()`, not `hrTime()`.** The SDK stamps its delta windows from `Date.now()`, and the `performance` clock drifts far enough from it to push an exemplar outside its own point's `[start, end]` window, which caused real test failures.
+- Observable instruments get none: they are measured in a collection callback, with no span in flight.
+
 ---
 
 ## User Journeys (Sentry spans)
